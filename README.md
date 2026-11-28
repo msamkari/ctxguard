@@ -24,7 +24,7 @@ The plugin registers three hooks (`UserPromptSubmit`, `PostToolUse`, `Stop`) tha
 | strong | context >= 250k tokens or age >= 9 h (age alone needs context >= 30k) | Stronger instruction: no new agents or workflows, finish the step, hand over. |
 | block (opt-in) | context >= 500k tokens and blocking is enabled by you (see Configuration) | The prompt is blocked with a message, unless the override file exists. |
 
-On `UserPromptSubmit` the reminder is added to every prompt. On `PostToolUse` it is repeated only after the context grew by 25k tokens or 30 minutes passed. Blocking only ever happens on `UserPromptSubmit`, and it is OFF by default.
+On `UserPromptSubmit` the reminder is added to every prompt. On `PostToolUse` it is repeated only after the context grew by 25k tokens or 30 minutes passed. The context block happens only on `UserPromptSubmit` and is OFF by default; the separate handover limit (below, also off by default) blocks at `Stop`.
 
 ## Handover limit (opt-in, new in 0.2.0)
 

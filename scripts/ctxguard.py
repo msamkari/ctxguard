@@ -2,7 +2,7 @@
 
 Reads the hook JSON from stdin, measures the CURRENT context size and the
 session age from the transcript, and nudges (or, opt-in, blocks) so long
-sessions hand over to a fresh one. Events: UserPromptSubmit and PostToolUse.
+sessions hand over to a fresh one. Events: UserPromptSubmit, PostToolUse and Stop.
 
 Levels:
  1 soft:   context >= SOFT (default 150k tokens) or age >= 6 h
