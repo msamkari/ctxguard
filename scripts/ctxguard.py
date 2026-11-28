@@ -380,7 +380,10 @@ def _succeeded(kind, text):
 
 
 def scan_handover(path, limit):
-    """Return (done, unattended, damaged). Parses only the lines that can matter."""
+    """Return (done, unattended, damaged). Parses only the lines that can matter.
+
+    done is False or the kind that was credited ("start", "message" or "agent").
+    """
     pending = {}
     ctx = total = bad = last_bad = 0
     done = unattended = False
@@ -429,7 +432,8 @@ def scan_handover(path, limit):
                     elif b.get("type") == "tool_result" and b.get("tool_use_id") in pending:
                         kind = pending.pop(b.get("tool_use_id"))
                         if not b.get("is_error") and _succeeded(kind, _text(b.get("content"))):
-                            done = True
+                            if kind != "agent" or not done:
+                                done = kind
             except Exception:
                 bad += 1
                 last_bad = total
@@ -538,7 +542,7 @@ def main():
             done = scan_handover(path, limit)[0]
         except Exception:
             done = False
-    if done:
+    if done and done != "agent":  # a subagent launch proves nothing: keep the order
         msg = base + (" A continuation session has already started: do not open another. Finish the current "
                       "step, save any notes and leave the remaining work to it.")
     elif over:
