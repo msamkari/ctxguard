@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+- New (opt-in by user AND project): handover limit with a `Stop` hook that blocks once per turn until a fresh continuation started. Adds a third hook event.
+- Fix: a turn that called an extra model (advisor) no longer counts the context twice.
+- Fix: sidechain usage records are ignored when measuring the context.
+- Red-team round before release: forks do not count, compaction resets a recorded handover, override and `CONTEXT_GUARD_HANDOFF=off` are honoured, read-only subagents do not count.
+- Known limits: see the READMEs; the POSIX-shell hook command is unchanged.
+
 ## 0.1.1
 
 - Fix: a bad config field (wrong type, non-positive number) is now skipped on its own instead of discarding the whole file; the remaining valid fields still apply.
