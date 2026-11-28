@@ -35,8 +35,8 @@ Handover (opt-in, BOTH sides): the USER enables it ("handover_enabled": true in
 ~/.claude/ctxguard.json, or env CONTEXT_GUARD_HANDOFF=<tokens>) and the PROJECT
 file sets "handover" (tokens, floor 100000; independent of the other
 thresholds). CONTEXT_GUARD_HANDOFF=0 or off disables it. Above the limit the
-reminder is an order (not with a fresh override or after a continuation
-started), and Stop blocks once per turn unless the transcript shows
+reminder is an order (not with a fresh override, unattended, or after a
+handover is recorded), and Stop blocks once per turn unless the transcript shows
 that a fresh continuation really started. Stop never blocks when
 stop_hook_active, with a fresh .claude/ctxguard.override, in scheduled-task
 sessions or with CTXGUARD_UNATTENDED=1.
@@ -324,12 +324,15 @@ def _read_json(path):
 def handover_limit(project_dir):
     """Return (tokens or None, warning or None). Needs the user's opt-in."""
     env = os.environ.get("CONTEXT_GUARD_HANDOFF", "").strip().lower()
-    if env in ("0", "off", "false", "no", "none", "never", "disabled"):
+    if env in ("off", "false", "no", "n", "none", "never", "disable", "disabled"):
         return None, None
     try:
-        n = _num(float(env))
+        number = float(env)
     except Exception:
-        n = None
+        number = None
+    if number is not None and number <= 0:
+        return None, None
+    n = _num(number)
     if n is not None and n >= HANDOFF_FLOOR:
         return n, None
     raw = _read_json(os.path.join(project_dir, CONFIG_REL))
@@ -375,7 +378,7 @@ def _succeeded(kind, text):
     if kind == "start":
         return bool(STARTED.search(head))
     if kind == "message":
-        return bool(DELIVERED.search(head))
+        return bool(DELIVERED.search(head)) and not re.search(r'"success"\s*:\s*false', head)
     return bool(head.strip()) and not FAILED.search(head[:300])
 
 
@@ -527,24 +530,32 @@ def main():
         note = " ctxguard config invalid: %s; using defaults for the rest." % "; ".join(warns[:3])
     k = int(ctx / 1000)
     if level == 3 and event == "UserPromptSubmit" and not override_active(root):
-        print(json.dumps({"decision": "block", "reason": (
+        blocked = {"decision": "block", "reason": (
             "ctxguard: this session is about %dk tokens (limit %dk). Open a NEW session and continue "
             "from a short handoff summary. To continue here anyway, create the file "
             ".claude/ctxguard.override in the project (it expires after 12 hours)."
             % (k, max(1, int(round(cfg["block"] / 1000.0))))
-            + note)}))
+            + note)}
+        if user_note and first_in_session:
+            blocked["systemMessage"] = user_note
+        print(json.dumps(blocked))
         return 0
     base = ("CONTEXT GUARD: this session's context is about %dk tokens and it is %.1f h old. "
             "Every turn re-reads all of it, which is what drains usage limits." % (k, age_h))
     done = False
     if over:
         try:
-            done = scan_handover(path, limit)[0]
+            done, unattended, _ = scan_handover(path, limit)
         except Exception:
-            done = False
-    if done and done != "agent":  # a subagent launch proves nothing: keep the order
-        msg = base + (" A continuation session has already started: do not open another. Finish the current "
-                      "step, save any notes and leave the remaining work to it.")
+            done, unattended = False, False
+        if unattended or os.environ.get("CTXGUARD_UNATTENDED") == "1":
+            over = done = False  # nobody there to hand over to: remind, never order
+    if done == "agent":  # a launch proves nothing, but a second one would duplicate it
+        msg = base + (" A handover subagent was already launched: do not launch a second one. That does not "
+                      "prove the work was taken over: check it, tell the user, and finish the current step.")
+    elif done:
+        msg = base + (" A handover to a continuation session is recorded: do not open another. Finish the "
+                      "current step, save any notes and leave the remaining work to it.")
     elif over:
         msg = base + (" Handover limit (%dk) PASSED. This is an order, not a suggestion: no cards, no "
                       "proposals, do the handover in this same reply. %s" % (int(limit / 1000), HANDOFF_STEPS))
