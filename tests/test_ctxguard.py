@@ -420,7 +420,7 @@ class TestPackage(unittest.TestCase):
     def test_manifest(self):
         with open(os.path.join(ROOT, ".claude-plugin", "plugin.json"), encoding="utf-8") as fh:
             m = json.load(fh)
-        self.assertEqual((m["name"], m["version"], m["license"]), ("ctxguard", "0.1.1", "MIT"))
+        self.assertEqual((m["name"], m["version"], m["license"]), ("ctxguard", "0.2.0", "MIT"))
         self.assertEqual(m["author"]["name"], "msamkari")
         self.assertEqual(m["homepage"], "https://github.com/msamkari/ctxguard")
 
