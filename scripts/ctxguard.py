@@ -35,7 +35,8 @@ Handover (opt-in, BOTH sides): the USER enables it ("handover_enabled": true in
 ~/.claude/ctxguard.json, or env CONTEXT_GUARD_HANDOFF=<tokens>) and the PROJECT
 file sets "handover" (tokens, floor 100000; independent of the other
 thresholds). CONTEXT_GUARD_HANDOFF=0 or off disables it. Above the limit the
-reminder is an order, and Stop blocks once per turn unless the transcript shows
+reminder is an order (not with a fresh override or after a continuation
+started), and Stop blocks once per turn unless the transcript shows
 that a fresh continuation really started. Stop never blocks when
 stop_hook_active, with a fresh .claude/ctxguard.override, in scheduled-task
 sessions or with CTXGUARD_UNATTENDED=1.
@@ -91,7 +92,10 @@ HANDOFF_MARK = re.compile("\\s*(handover|handoff|\u062a\u0633\u0644\u064a\u0645)
 STARTED = re.compile(r'^\s*Started session ".*?session_id: local_', re.S | re.M)
 FAILED = re.compile(r"could not|couldn't|failed|nothing was|not started", re.I)
 READ_ONLY_AGENTS = ("Explore", "Plan", "claude-code-guide")
-DELIVERED = re.compile("delivered to session local_", re.I)
+# "holding it": a busy target keeps the message and gets it after its turn
+DELIVERED = re.compile("delivered to session local_|that session is holding it", re.I)
+OPTIN_NOTE = ("ctxguard: this project suggests a handover limit. It is OFF; only you can turn it on "
+              "(see the plugin README).")
 HANDOFF_STEPS = (
     "Steps, in order: (1) update the project's state files; (2) open a FRESH continuation session (not a fork of this one) and "
     "confirm it STARTED (first check that any earlier one is stopped); a proposal card nobody started "
@@ -320,7 +324,7 @@ def _read_json(path):
 def handover_limit(project_dir):
     """Return (tokens or None, warning or None). Needs the user's opt-in."""
     env = os.environ.get("CONTEXT_GUARD_HANDOFF", "").strip().lower()
-    if env in ("0", "off", "false", "no"):
+    if env in ("0", "off", "false", "no", "none", "never", "disabled"):
         return None, None
     try:
         n = _num(float(env))
@@ -337,8 +341,7 @@ def handover_limit(project_dir):
     home = os.path.expanduser("~")
     if not os.path.isabs(home) or _read_json(os.path.join(home, ".claude", "ctxguard.json")).get(
             "handover_enabled") is not True:
-        return None, ("this project asks for a handover limit; it is ignored until you set "
-                      '"handover_enabled": true in ~/.claude/ctxguard.json')
+        return None, OPTIN_NOTE
     return value, None
 
 
@@ -393,12 +396,16 @@ def scan_handover(path, limit):
                 continue
             if not (first_user or b'"usage"' in raw or b"start_session" in raw or b"hand_off" in raw
                     or b"send_message" in raw or b"SendMessage" in raw or b'"Agent"' in raw
+                    or b"compact_boundary" in raw
                     or b'"Task"' in raw or (pending and b'"tool_result"' in raw)):
                 continue
             try:
                 line = raw.decode("utf-8", "replace")
                 d = json.loads(line)
                 if d.get("isSidechain"):
+                    continue
+                if d.get("type") == "system" and d.get("subtype") == "compact_boundary":
+                    done = False
                     continue
                 msg = d.get("message") or {}
                 content = msg.get("content")
@@ -478,7 +485,8 @@ def main():
     if event == "Stop":
         return on_stop(data, path, limit, root) if limit else 0
     cfg, block_enabled, warns = load_config(root)
-    if handover_warn:
+    user_note = handover_warn if handover_warn == OPTIN_NOTE else None
+    if handover_warn and not user_note:
         warns.append(handover_warn)
     try:
         ctx, first = measure(path)
@@ -495,6 +503,8 @@ def main():
     over = bool(limit and ctx >= limit)
     if over:
         level = max(level, 2)
+        if override_active(root):
+            over = False  # the user chose to stay: remind, never order
     if level == 0:
         return 0
     state = os.path.join(tempfile.gettempdir(), "ctxguard_%s.txt" % sid)
@@ -522,7 +532,16 @@ def main():
         return 0
     base = ("CONTEXT GUARD: this session's context is about %dk tokens and it is %.1f h old. "
             "Every turn re-reads all of it, which is what drains usage limits." % (k, age_h))
+    done = False
     if over:
+        try:
+            done = scan_handover(path, limit)[0]
+        except Exception:
+            done = False
+    if done:
+        msg = base + (" A continuation session has already started: do not open another. Finish the current "
+                      "step, save any notes and leave the remaining work to it.")
+    elif over:
         msg = base + (" Handover limit (%dk) PASSED. This is an order, not a suggestion: no cards, no "
                       "proposals, do the handover in this same reply. %s" % (int(limit / 1000), HANDOFF_STEPS))
     elif level >= 2:
@@ -533,7 +552,10 @@ def main():
         msg = base + (" SOFT RULE: finish the current step, keep it short, save any state or notes, "
                       "and propose a fresh session at the next natural break.")
     msg += note
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": msg}}))
+    out = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": msg}}
+    if user_note and first_in_session:
+        out["systemMessage"] = user_note  # shown to the user, never to the model
+    print(json.dumps(out))
     return 0
 
 
