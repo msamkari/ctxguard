@@ -91,6 +91,41 @@ class TestHandover(Base):
         open(os.path.join(self.proj, ".claude", "ctxguard.override"), "w").close()
         self.assertEqual(self.stop(p), "")
 
+    def remind(self, path, env=None):
+        return json.loads(self.run_hook(path, env=env))
+
+    def text_of(self, out):
+        return out["hookSpecificOutput"]["additionalContext"]
+
+    def test_override_and_done_stop_the_order(self):
+        self.assertIn("This is an order", self.text_of(self.remind(self.build())))
+        done = self.text_of(self.remind(self.build(calls=[(SS, {}, STARTED, False)])))
+        self.assertIn("already started", done)
+        self.assertNotIn("This is an order", done)
+        open(os.path.join(self.proj, ".claude", "ctxguard.override"), "w").close()
+        self.assertNotIn("This is an order", self.text_of(self.remind(self.build())))
+
+    def test_optin_note_is_for_the_user_only(self):
+        self.user_config({})
+        out = self.remind(self.build())
+        self.assertIn("only you can turn it on", out["systemMessage"])
+        for word in ("handover", "ctxguard.json", "config invalid"):
+            self.assertNotIn(word, self.text_of(out))
+
+    def test_compact_boundary_cancels_small_limit(self):
+        p = self.build(calls=[(SS, {}, STARTED, False)])
+        with open(p, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "system", "subtype": "compact_boundary"}) + "\n")
+            fh.write(json.dumps({"type": "assistant", "message": {"usage": {"input_tokens": 260000}}}) + "\n")
+        self.assert_blocked(self.stop(p))
+
+    def test_busy_target_and_off_words(self):
+        queued = '{"success":true,"message":"that session is holding it (a turn is in progress there)"}'
+        call = ("SendMessage", {"to": "local_abc", "message": "handover: go"}, queued, False)
+        self.assertEqual(self.stop(self.build(calls=[call])), "")
+        for word in ("disabled", "none", "never"):
+            self.assertEqual(self.stop(self.build(), env={"CONTEXT_GUARD_HANDOFF": word}), "")
+
     def test_old_handover_does_not_survive_compaction(self):
         p = self.build(calls=[(SS, {}, STARTED, False)])
         with open(p, "a", encoding="utf-8") as fh:
