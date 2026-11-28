@@ -5,6 +5,8 @@ import unittest
 from test_ctxguard import Base, iso
 
 SS = "mcp__ccd_session__start_session"
+STARTED = 'Started session "x" (session_id: local_abc, name: x). It runs on its own'
+DELIVERED = '{"success":true,"message":"Message delivered to session local_abc"}'
 
 
 class TestHandover(Base):
@@ -42,19 +44,35 @@ class TestHandover(Base):
         self.assertEqual(self.stop(p, active=True), "")
 
     def test_started_continuation_passes(self):
-        for call in [(SS, {"initiation": "user_asked"}, "Started local_abc", False),
-                     ("mcp__ccd_session__hand_off_to_session", {}, "Handed off", False),
-                     ("SendMessage", {"to": "local_abc", "message": "handover: go"}, "sent", False),
-                     ("Agent", {"prompt": "تسليم: continue"}, "done", False)]:
+        for call in [(SS, {"initiation": "user_asked"}, STARTED, False),
+                     (SS, {"proposal_id": "task_1"}, STARTED, False),
+                     ("mcp__ccd_session__hand_off_to_session", {}, "Handed off to local_abc", False),
+                     ("SendMessage", {"to": "local_abc", "message": "handover: go"}, DELIVERED, False),
+                     ("Agent", {"prompt": "تسليم: continue"}, "launched", False)]:
             self.assertEqual(self.stop(self.build(calls=[call])), "", call[0])
 
     def test_not_started_blocks(self):
-        for call in [(SS, {"initiation": "own_initiative"}, "Card shown", False),
-                     (SS, {"initiation": "offer"}, "The user chose Do it here", False),
-                     (SS, {"initiation": "user_asked"}, "boom", True),
-                     ("SendMessage", {"to": "local_abc", "message": "hi"}, "sent", False),
-                     ("Agent", {"prompt": "handover", "subagent_type": "fork"}, "ok", False)]:
+        for call in [(SS, {"initiation": "own_initiative"}, 'Proposed "x" (task_id: task_1). nothing runs', False),
+                     (SS, {"initiation": "offer"}, "No card was shown: do the task in this session", False),
+                     (SS, {"initiation": "offer"}, "The user did not answer the card. The offer is closed", False),
+                     (SS, {"initiation": "user_asked"}, "nothing was started", True),
+                     ("SendMessage", {"to": "local_abc", "message": "read handover.md"}, DELIVERED, False),
+                     ("SendMessage", {"to": "local_abc", "message": "handover: go"}, '{"success":false}', False),
+                     ("Agent", {"prompt": "Read MDs/" + "HAND" + "OVER.md first"}, "done", False),
+                     ("Agent", {"prompt": "handover: x", "subagent_type": "fork"}, "ok", False)]:
             self.assert_blocked(self.stop(self.build(calls=[call])))
+
+    def test_advisor_turn_is_not_double_counted(self):
+        p = os.path.join(self.tmp.name, "a.jsonl")
+        usage = {"input_tokens": 370000, "iterations": [
+            {"type": "message", "input_tokens": 180000},
+            {"type": "advisor_message", "input_tokens": 185000},
+            {"type": "message", "input_tokens": 188000}]}
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "user", "timestamp": iso(0.1), "message": {"content": "hi"}}) + "\n")
+            fh.write(json.dumps({"type": "assistant", "message": {"usage": usage}}) + "\n")
+        self.assertEqual(self.stop(p), "")
+        self.assertIn("188k", self.ctx(self.run_hook(p)))
 
     def test_no_key_is_old_behaviour(self):
         self.config({})
