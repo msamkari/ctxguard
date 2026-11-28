@@ -427,7 +427,7 @@ class TestPackage(unittest.TestCase):
     def test_hooks_layout(self):
         with open(os.path.join(ROOT, "hooks", "hooks.json"), encoding="utf-8") as fh:
             h = json.load(fh)["hooks"]
-        self.assertEqual(sorted(h), ["PostToolUse", "UserPromptSubmit"])
+        self.assertEqual(sorted(h), ["PostToolUse", "Stop", "UserPromptSubmit"])
         for ev in h.values():
             cmd = ev[0]["hooks"][0]["command"]
             self.assertIn("${CLAUDE_PLUGIN_ROOT}/scripts/ctxguard.py", cmd)
