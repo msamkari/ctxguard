@@ -31,11 +31,14 @@ Bad config fields are skipped one by one; the first reminder of a session
 says "ctxguard config invalid: <reason>; using defaults". Python < 3.6 exits
 silently (no guard).
 
-Handover (opt-in): key "handover" (tokens, floor 100000) in the PROJECT file or
-env CONTEXT_GUARD_HANDOFF. Above it the reminder is an order, and the Stop
-event blocks once (never when stop_hook_active, never in scheduled-task
-sessions or with CTXGUARD_UNATTENDED=1) unless the transcript shows that a
-continuation really started. A project file can only switch on this fixed text.
+Handover (opt-in, BOTH sides): the USER enables it ("handover_enabled": true in
+~/.claude/ctxguard.json, or env CONTEXT_GUARD_HANDOFF=<tokens>) and the PROJECT
+file sets "handover" (tokens, floor 100000; independent of the other
+thresholds). CONTEXT_GUARD_HANDOFF=0 or off disables it. Above the limit the
+reminder is an order, and Stop blocks once per turn unless the transcript shows
+that a fresh continuation really started. Stop never blocks when
+stop_hook_active, with a fresh .claude/ctxguard.override, in scheduled-task
+sessions or with CTXGUARD_UNATTENDED=1.
 
 Never fails the session: any error prints nothing and exits 0.
 """
@@ -85,10 +88,12 @@ HANDOFF_EARLY = 0.8  # a handover done from 80% of the threshold counts
 # a handover message/subagent prompt must START with this marker (the bare word is too common)
 HANDOFF_MARK = re.compile("\\s*(handover|handoff|\u062a\u0633\u0644\u064a\u0645)\\s*:", re.I)
 # success results, matched as an allowlist
-STARTED = re.compile(r'\s*Started session ".*?session_id: local_', re.S)
+STARTED = re.compile(r'^\s*Started session ".*?session_id: local_', re.S | re.M)
+FAILED = re.compile(r"could not|couldn't|failed|nothing was|not started", re.I)
+READ_ONLY_AGENTS = ("Explore", "Plan", "claude-code-guide")
 DELIVERED = re.compile("delivered to session local_", re.I)
 HANDOFF_STEPS = (
-    "Steps, in order: (1) update the project's state files; (2) open the continuation session and "
+    "Steps, in order: (1) update the project's state files; (2) open a FRESH continuation session (not a fork of this one) and "
     "confirm it STARTED (first check that any earlier one is stopped); a proposal card nobody started "
     "does not count; (3) archive finished sessions; (4) if the continuation is a side session, detach it; "
     "(5) archive this session last (archive, never delete). From a phone: record the open requests, then "
@@ -224,7 +229,10 @@ def _usage_from(lines):
         if '"usage"' not in line:
             continue
         try:
-            u = (json.loads(line).get("message") or {}).get("usage") or {}
+            row = json.loads(line)
+            if row.get("isSidechain"):
+                continue
+            u = (row.get("message") or {}).get("usage") or {}
             if isinstance(u, dict) and isinstance(u.get("iterations"), list):
                 # extra model calls in one turn (advisor) are summed at the top level:
                 # the context is what the last main-model call read
@@ -297,27 +305,41 @@ def override_active(root):
         return False
 
 
-def handover_limit(project_dir):
-    """Return (tokens or None, warning or None). Project file or env only."""
-    value, warn = None, None
+def _read_json(path):
     try:
-        p = os.path.join(project_dir, CONFIG_REL)
-        if os.path.isfile(p) and os.path.getsize(p) <= 65536:
-            with open(p, "rb") as fh:
+        if os.path.isfile(path) and os.path.getsize(path) <= 65536:
+            with open(path, "rb") as fh:
                 raw = json.loads(fh.read().decode("utf-8-sig", "replace"))
-            if isinstance(raw, dict) and "handover" in raw:
-                value = _num(raw["handover"])
-                if value is None or value < HANDOFF_FLOOR:
-                    value, warn = None, "'handover' must be a number >= 100000 (ignored)"
+            if isinstance(raw, dict):
+                return raw
     except Exception:
         pass
+    return {}
+
+
+def handover_limit(project_dir):
+    """Return (tokens or None, warning or None). Needs the user's opt-in."""
+    env = os.environ.get("CONTEXT_GUARD_HANDOFF", "").strip().lower()
+    if env in ("0", "off", "false", "no"):
+        return None, None
     try:
-        n = _num(float(os.environ["CONTEXT_GUARD_HANDOFF"]))
-        if n is not None and n >= HANDOFF_FLOOR:
-            value = n
+        n = _num(float(env))
     except Exception:
-        pass
-    return value, warn
+        n = None
+    if n is not None and n >= HANDOFF_FLOOR:
+        return n, None
+    raw = _read_json(os.path.join(project_dir, CONFIG_REL))
+    if "handover" not in raw:
+        return None, None
+    value = _num(raw["handover"])
+    if value is None or value < HANDOFF_FLOOR:
+        return None, "'handover' must be a number >= 100000 (ignored)"
+    home = os.path.expanduser("~")
+    if not os.path.isabs(home) or _read_json(os.path.join(home, ".claude", "ctxguard.json")).get(
+            "handover_enabled") is not True:
+        return None, ("this project asks for a handover limit; it is ignored until you set "
+                      '"handover_enabled": true in ~/.claude/ctxguard.json')
+    return value, None
 
 
 def _text(content):
@@ -332,15 +354,14 @@ def _is_candidate(name, inp):
     """Could this tool call start a continuation? Return the kind or None."""
     short = name.split("__")[-1]
     if short == "start_session":
-        return "start"
-    if short == "hand_off_to_session":
-        return "handoff"
+        return None if inp.get("context") == "fork" else "start"
     marked = any(isinstance(inp.get(k), str) and HANDOFF_MARK.match(inp[k])
                  for k in ("message", "content", "prompt"))
     if short in ("send_message", "SendMessage"):
         to = inp.get("session_id") or inp.get("to")
         return "message" if marked and isinstance(to, str) and to.startswith("local_") else None
-    if name in ("Agent", "Task") and inp.get("subagent_type") != "fork" and marked:
+    kind_of = inp.get("subagent_type")
+    if name in ("Agent", "Task") and kind_of != "fork" and kind_of not in READ_ONLY_AGENTS and marked:
         return "agent"
     return None
 
@@ -349,19 +370,17 @@ def _succeeded(kind, text):
     """Allowlist of success results; anything unknown does not count."""
     head = text[:1500]
     if kind == "start":
-        return bool(STARTED.match(head))
-    if kind == "handoff":  # no real sample seen: require a session id
-        return "local_" in head and "nothing" not in head.lower()
+        return bool(STARTED.search(head))
     if kind == "message":
         return bool(DELIVERED.search(head))
-    return bool(head.strip())
+    return bool(head.strip()) and not FAILED.search(head[:300])
 
 
 def scan_handover(path, limit):
     """Return (done, unattended, damaged). Parses only the lines that can matter."""
     pending = {}
-    ctx = total = bad = 0
-    unattended = False
+    ctx = total = bad = last_bad = 0
+    done = unattended = False
     first_user = True
     with open(path, "rb") as fh:
         for raw in fh:
@@ -370,6 +389,7 @@ def scan_handover(path, limit):
             total += 1
             if not (raw.lstrip().startswith(b"{") and raw.rstrip().endswith(b"}")):
                 bad += 1
+                last_bad = total
                 continue
             if not (first_user or b'"usage"' in raw or b"start_session" in raw or b"hand_off" in raw
                     or b"send_message" in raw or b"SendMessage" in raw or b'"Agent"' in raw
@@ -382,11 +402,13 @@ def scan_handover(path, limit):
                     continue
                 msg = d.get("message") or {}
                 content = msg.get("content")
-                if first_user and d.get("type") == "user":
+                if first_user and d.get("type") == "user" and not d.get("isMeta") and _text(content).strip():
                     first_user = False
                     unattended = _text(content).lstrip().startswith("<scheduled-task")
                 if msg.get("usage"):
                     ctx = _usage_from([line]) or ctx
+                    if ctx < limit * HANDOFF_EARLY:
+                        done = False  # compacted or rewound: an old handover no longer counts
                 if not isinstance(content, list):
                     continue
                 for b in content:
@@ -400,14 +422,17 @@ def scan_handover(path, limit):
                     elif b.get("type") == "tool_result" and b.get("tool_use_id") in pending:
                         kind = pending.pop(b.get("tool_use_id"))
                         if not b.get("is_error") and _succeeded(kind, _text(b.get("content"))):
-                            return True, unattended, False
+                            done = True
             except Exception:
                 bad += 1
-    return False, unattended, bad > 0 and bad * 10 >= total
+                last_bad = total
+    if bad and last_bad == total:
+        bad -= 1  # a half-written last line is normal
+    return done, unattended, not done and bad >= 2 and bad * 10 >= total
 
 
-def on_stop(data, path, limit):
-    if data.get("stop_hook_active") or os.environ.get("CTXGUARD_UNATTENDED") == "1":
+def on_stop(data, path, limit, root):
+    if data.get("stop_hook_active") or os.environ.get("CTXGUARD_UNATTENDED") == "1" or override_active(root):
         return 0
     try:
         ctx = measure(path)[0]
@@ -451,7 +476,7 @@ def main():
         root = os.getcwd()
     limit, handover_warn = handover_limit(root)
     if event == "Stop":
-        return on_stop(data, path, limit) if limit else 0
+        return on_stop(data, path, limit, root) if limit else 0
     cfg, block_enabled, warns = load_config(root)
     if handover_warn:
         warns.append(handover_warn)

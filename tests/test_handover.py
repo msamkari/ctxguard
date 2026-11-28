@@ -13,6 +13,7 @@ class TestHandover(Base):
     def setUp(self):
         super().setUp()
         self.config({"handover": 200000})
+        self.user_config({"handover_enabled": True})
 
     def build(self, tokens=250000, calls=(), first="hi", junk=0):
         p = os.path.join(self.tmp.name, "h.jsonl")
@@ -46,7 +47,6 @@ class TestHandover(Base):
     def test_started_continuation_passes(self):
         for call in [(SS, {"initiation": "user_asked"}, STARTED, False),
                      (SS, {"proposal_id": "task_1"}, STARTED, False),
-                     ("mcp__ccd_session__hand_off_to_session", {}, "Handed off to local_abc", False),
                      ("SendMessage", {"to": "local_abc", "message": "handover: go"}, DELIVERED, False),
                      ("Agent", {"prompt": "تسليم: continue"}, "launched", False)]:
             self.assertEqual(self.stop(self.build(calls=[call])), "", call[0])
@@ -73,6 +73,48 @@ class TestHandover(Base):
             fh.write(json.dumps({"type": "assistant", "message": {"usage": usage}}) + "\n")
         self.assertEqual(self.stop(p), "")
         self.assertIn("188k", self.ctx(self.run_hook(p)))
+
+    def test_fork_is_not_a_handover(self):
+        for call in [("mcp__ccd_session__hand_off_to_session", {}, "Handed off to local_abc", False),
+                     (SS, {"initiation": "user_asked", "context": "fork"}, STARTED, False),
+                     ("Agent", {"prompt": "handover: x", "subagent_type": "Explore"}, "listed", False),
+                     ("Agent", {"prompt": "handover: x"}, "I could not start a session", False)]:
+            self.assert_blocked(self.stop(self.build(calls=[call])))
+
+    def test_user_must_opt_in_and_can_leave(self):
+        p = self.build()
+        self.assertEqual(self.stop(p, env={"CONTEXT_GUARD_HANDOFF": "0"}), "")
+        self.user_config({})
+        self.assertEqual(self.stop(p), "")
+        self.assert_blocked(self.stop(p, env={"CONTEXT_GUARD_HANDOFF": "200000"}))
+        self.user_config({"handover_enabled": True})
+        open(os.path.join(self.proj, ".claude", "ctxguard.override"), "w").close()
+        self.assertEqual(self.stop(p), "")
+
+    def test_old_handover_does_not_survive_compaction(self):
+        p = self.build(calls=[(SS, {}, STARTED, False)])
+        with open(p, "a", encoding="utf-8") as fh:
+            for n in (40000, 260000):
+                fh.write(json.dumps({"type": "assistant", "message": {"usage": {"input_tokens": n}}}) + "\n")
+        self.assert_blocked(self.stop(p))
+
+    def test_sidechain_usage_and_half_written_line(self):
+        p = self.build(100000)
+        with open(p, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"isSidechain": True, "message": {"usage": {"input_tokens": 900000}}}) + "\n")
+        self.assertEqual(self.stop(p), "")
+        p = self.build(junk=0)
+        with open(p, "a", encoding="utf-8") as fh:
+            fh.write('{"half')
+        self.assert_blocked(self.stop(p))
+
+    def test_meta_line_before_scheduled_prompt(self):
+        p = self.build(first="<scheduled-task>go")
+        text = open(p, encoding="utf-8").read()
+        meta = json.dumps({"type": "user", "isMeta": True, "message": {"content": "note"}})
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(meta + "\n" + text)
+        self.assertEqual(self.stop(p), "")
 
     def test_no_key_is_old_behaviour(self):
         self.config({})
