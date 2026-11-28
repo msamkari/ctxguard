@@ -102,6 +102,8 @@ class TestHandover(Base):
         done = self.text_of(self.remind(self.build(calls=[(SS, {}, STARTED, False)])))
         self.assertIn("already started", done)
         self.assertNotIn("This is an order", done)
+        agent = ("Agent", {"prompt": "handover: x"}, "Async agent launched", False)
+        self.assertIn("This is an order", self.text_of(self.remind(self.build(calls=[agent]))))
         open(os.path.join(self.proj, ".claude", "ctxguard.override"), "w").close()
         self.assertNotIn("This is an order", self.text_of(self.remind(self.build())))
 
