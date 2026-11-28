@@ -82,14 +82,18 @@ POST_STEP = 25000
 POST_MIN_SECONDS = 1800
 HANDOFF_FLOOR = 100000.0
 HANDOFF_EARLY = 0.8  # a handover done from 80% of the threshold counts
-HANDOFF_WORDS = re.compile("hand[- ]?over|hand[- ]?off|\u062a\u0633\u0644\u064a\u0645", re.I)
-NOT_STARTED = re.compile("not started|not been started|do it here|declined|dismissed|refused", re.I)
+# a handover message/subagent prompt must START with this marker (the bare word is too common)
+HANDOFF_MARK = re.compile("\\s*(handover|handoff|\u062a\u0633\u0644\u064a\u0645)\\s*:", re.I)
+# success results, matched as an allowlist
+STARTED = re.compile(r'\s*Started session ".*?session_id: local_', re.S)
+DELIVERED = re.compile("delivered to session local_", re.I)
 HANDOFF_STEPS = (
     "Steps, in order: (1) update the project's state files; (2) open the continuation session and "
     "confirm it STARTED (first check that any earlier one is stopped); a proposal card nobody started "
     "does not count; (3) archive finished sessions; (4) if the continuation is a side session, detach it; "
     "(5) archive this session last (archive, never delete). From a phone: record the open requests, then "
-    "launch a clean-context subagent for the handover. The continuation carries ALL remaining work.")
+    "launch a clean-context subagent for the handover. Start the message or subagent prompt with "
+    "'handover:'. The continuation carries ALL remaining work. If one already started, do not open another.")
 
 
 def _num(v):
@@ -221,6 +225,12 @@ def _usage_from(lines):
             continue
         try:
             u = (json.loads(line).get("message") or {}).get("usage") or {}
+            if isinstance(u, dict) and isinstance(u.get("iterations"), list):
+                # extra model calls in one turn (advisor) are summed at the top level:
+                # the context is what the last main-model call read
+                own = [i for i in u["iterations"] if isinstance(i, dict) and i.get("type") == "message"]
+                if own:
+                    u = own[-1]
             if not isinstance(u, dict):
                 continue
             total = 0
@@ -322,35 +332,51 @@ def _is_candidate(name, inp):
     """Could this tool call start a continuation? Return the kind or None."""
     short = name.split("__")[-1]
     if short == "start_session":
-        if inp.get("initiation") == "own_initiative" and not inp.get("proposal_id"):
-            return None
         return "start"
     if short == "hand_off_to_session":
         return "handoff"
+    marked = any(isinstance(inp.get(k), str) and HANDOFF_MARK.match(inp[k])
+                 for k in ("message", "content", "prompt"))
     if short in ("send_message", "SendMessage"):
-        to = str(inp.get("session_id") or inp.get("to") or "")
-        if to.startswith("local_") and HANDOFF_WORDS.search(str(inp.get("message", ""))):
-            return "message"
-        return None
-    if name in ("Agent", "Task") and inp.get("subagent_type") != "fork":
-        if HANDOFF_WORDS.search(str(inp.get("prompt", ""))):
-            return "agent"
+        to = inp.get("session_id") or inp.get("to")
+        return "message" if marked and isinstance(to, str) and to.startswith("local_") else None
+    if name in ("Agent", "Task") and inp.get("subagent_type") != "fork" and marked:
+        return "agent"
     return None
 
 
+def _succeeded(kind, text):
+    """Allowlist of success results; anything unknown does not count."""
+    head = text[:1500]
+    if kind == "start":
+        return bool(STARTED.match(head))
+    if kind == "handoff":  # no real sample seen: require a session id
+        return "local_" in head and "nothing" not in head.lower()
+    if kind == "message":
+        return bool(DELIVERED.search(head))
+    return bool(head.strip())
+
+
 def scan_handover(path, limit):
-    """Return (done, unattended, damaged). Streams the whole transcript."""
+    """Return (done, unattended, damaged). Parses only the lines that can matter."""
     pending = {}
     ctx = total = bad = 0
     unattended = False
     first_user = True
     with open(path, "rb") as fh:
         for raw in fh:
-            line = raw.decode("utf-8", "replace").strip()
-            if not line:
+            if not raw.strip():
                 continue
             total += 1
+            if not (raw.lstrip().startswith(b"{") and raw.rstrip().endswith(b"}")):
+                bad += 1
+                continue
+            if not (first_user or b'"usage"' in raw or b"start_session" in raw or b"hand_off" in raw
+                    or b"send_message" in raw or b"SendMessage" in raw or b'"Agent"' in raw
+                    or b'"Task"' in raw or (pending and b'"tool_result"' in raw)):
+                continue
             try:
+                line = raw.decode("utf-8", "replace")
                 d = json.loads(line)
                 if d.get("isSidechain"):
                     continue
@@ -373,11 +399,8 @@ def scan_handover(path, limit):
                             pending[b.get("id")] = kind
                     elif b.get("type") == "tool_result" and b.get("tool_use_id") in pending:
                         kind = pending.pop(b.get("tool_use_id"))
-                        if b.get("is_error"):
-                            continue
-                        if kind == "start" and NOT_STARTED.search(_text(b.get("content"))[:600]):
-                            continue
-                        return True, unattended, False
+                        if not b.get("is_error") and _succeeded(kind, _text(b.get("content"))):
+                            return True, unattended, False
             except Exception:
                 bad += 1
     return False, unattended, bad > 0 and bad * 10 >= total
@@ -388,6 +411,8 @@ def on_stop(data, path, limit):
         return 0
     try:
         ctx = measure(path)[0]
+        if ctx and ctx < limit:
+            return 0  # cheap exit: no full scan under the limit
         done, unattended, damaged = scan_handover(path, limit)
     except Exception:
         ctx, done, unattended, damaged = 0, False, False, True
