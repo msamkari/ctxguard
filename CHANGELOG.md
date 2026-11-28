@@ -8,6 +8,7 @@
 - Red-team round before release: forks do not count, compaction resets a recorded handover, override and `CONTEXT_GUARD_HANDOFF=off` are honoured, read-only subagents do not count.
 - Second red-team round: no order after an override or a started continuation; the missing-opt-in note goes to the user only; a compaction boundary cancels a recorded handover; a message held by a busy session counts; more off words.
 - The two measurement fixes above also change the 0.1.1 block level: it now blocks later where 0.1.1 over-counted.
+- Third red-team round: unattended sessions are never ordered; the opt-in note also shows with a block; more off values; a failed send does not count; after a subagent launch the reminder asks to check it instead of ordering a second one.
 - Known limits: a `handover:` subagent counts as soon as it launches; a rewind that stays above 80% keeps an old handover; the POSIX-shell hook command is unchanged.
 
 ## 0.1.1

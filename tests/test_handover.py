@@ -100,10 +100,12 @@ class TestHandover(Base):
     def test_override_and_done_stop_the_order(self):
         self.assertIn("This is an order", self.text_of(self.remind(self.build())))
         done = self.text_of(self.remind(self.build(calls=[(SS, {}, STARTED, False)])))
-        self.assertIn("already started", done)
+        self.assertIn("is recorded", done)
         self.assertNotIn("This is an order", done)
         agent = ("Agent", {"prompt": "handover: x"}, "Async agent launched", False)
-        self.assertIn("This is an order", self.text_of(self.remind(self.build(calls=[agent]))))
+        launched = self.text_of(self.remind(self.build(calls=[agent])))
+        self.assertIn("do not launch a second one", launched)
+        self.assertNotIn("This is an order", launched)
         open(os.path.join(self.proj, ".claude", "ctxguard.override"), "w").close()
         self.assertNotIn("This is an order", self.text_of(self.remind(self.build())))
 
@@ -127,6 +129,24 @@ class TestHandover(Base):
         self.assertEqual(self.stop(self.build(calls=[call])), "")
         for word in ("disabled", "none", "never"):
             self.assertEqual(self.stop(self.build(), env={"CONTEXT_GUARD_HANDOFF": word}), "")
+
+    def test_unattended_is_never_ordered(self):
+        for first, env in [("<scheduled-task>go", None), ("hi", {"CTXGUARD_UNATTENDED": "1"})]:
+            # build() reuses one path, so build right before each run
+            self.assertNotIn("This is an order", self.text_of(self.remind(self.build(first=first), env=env)))
+
+    def test_more_off_values_and_failed_send(self):
+        for value in ("-1", "0.0", "disable", "n"):
+            self.assertEqual(self.stop(self.build(), env={"CONTEXT_GUARD_HANDOFF": value}), "", value)
+        failed = '{"success":false,"message":"that session is holding it"}'
+        call = ("SendMessage", {"to": "local_abc", "message": "handover: go"}, failed, False)
+        self.assert_blocked(self.stop(self.build(calls=[call])))
+
+    def test_block_output_carries_the_optin_note(self):
+        self.user_config({"block_enabled": True})
+        out = self.remind(self.build(600000))
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("only you can turn it on", out["systemMessage"])
 
     def test_old_handover_does_not_survive_compaction(self):
         p = self.build(calls=[(SS, {}, STARTED, False)])

@@ -43,7 +43,7 @@ What counts as a continuation, only when it happened from 80% of the limit and w
 - a message delivered to another session that **starts with** `handover:` (or the Arabic word `تسليم:`);
 - a clean-context subagent whose prompt starts with the same marker (not a fork or a read-only agent type).
 
-With a fresh override the reminders also stop ordering; after a continuation started they say so instead.
+With a fresh override the reminders also stop ordering; after a handover is recorded they say so instead, and unattended sessions are never ordered.
 
 It never blocks when the hook already blocked this turn, when a fresh `.claude/ctxguard.override` exists, in scheduled-task sessions, or with `CTXGUARD_UNATTENDED=1`. An unreadable transcript passes with a warning.
 
