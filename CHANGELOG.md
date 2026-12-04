@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- Metadata only: the author name in the manifest is now `Mohammad Samkari` (same URL).
+- No change to code, hooks, permissions, licence or name.
+
 ## 0.2.0
 
 - New (opt-in by user AND project): handover limit with a `Stop` hook that blocks once per turn until a fresh continuation started. Adds a third hook event.
