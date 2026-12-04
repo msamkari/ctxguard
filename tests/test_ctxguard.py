@@ -420,7 +420,7 @@ class TestPackage(unittest.TestCase):
     def test_manifest(self):
         with open(os.path.join(ROOT, ".claude-plugin", "plugin.json"), encoding="utf-8") as fh:
             m = json.load(fh)
-        self.assertEqual((m["name"], m["version"], m["license"]), ("ctxguard", "0.2.2", "MIT"))
+        self.assertEqual((m["name"], m["version"], m["license"]), ("ctxguard", "0.2.3", "MIT"))
         self.assertEqual(m["author"]["name"], "Mohammad Samkari")
         self.assertEqual(m["homepage"], "https://github.com/msamkari/ctxguard")
 
@@ -449,6 +449,8 @@ class TestPackage(unittest.TestCase):
         for dirpath, dirs, files in os.walk(ROOT):
             dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", ".github")]
             for f in files:
+                if f.endswith(".png"):  # binary icon
+                    continue
                 with open(os.path.join(dirpath, f), encoding="utf-8") as fh:
                     text = fh.read()
                 for p in pats:

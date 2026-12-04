@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3
+
+- Adds the plugin icon (`.claude-plugin/icon.png`, drawn locally).
+- No change to code, hooks, permissions, licence or name.
+
 ## 0.2.2
 
 - Docs only: both READMEs now show how to install from the marketplace.
