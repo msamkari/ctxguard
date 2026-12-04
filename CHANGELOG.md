@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2
+
+- Docs only: both READMEs now show how to install from the marketplace.
+- No change to code, hooks, permissions, licence or name.
+
 ## 0.2.1
 
 - Metadata only: the author name in the manifest is now `Mohammad Samkari` (same URL).

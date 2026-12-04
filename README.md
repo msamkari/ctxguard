@@ -8,10 +8,11 @@ A tiny Claude Code hook that keeps long sessions from silently draining your usa
 
 ## Install
 
-Add the plugin from your marketplace or load it locally:
+Install from the marketplace (to try it without installing: `claude --plugin-dir /path/to/ctxguard`).
 
 ```
-claude --plugin-dir /path/to/ctxguard
+/plugin marketplace add msamkari/samkari-plugins
+/plugin install ctxguard@samkari-plugins
 ```
 
 The plugin registers three hooks (`UserPromptSubmit`, `PostToolUse`, `Stop`) that run `scripts/ctxguard.py`. It needs `python3` or `python` on PATH (tried in that order, UTF-8 mode on). It pre-approves no tools and asks for no permissions.

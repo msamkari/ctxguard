@@ -8,10 +8,11 @@
 
 ## التثبيت
 
-أضف البلجن من الماركت بليس أو حمّله محلياً:
+ثبّته من الماركت بليس (وللتجربة بدون تثبيت: `claude --plugin-dir /path/to/ctxguard`).
 
 ```
-claude --plugin-dir /path/to/ctxguard
+/plugin marketplace add msamkari/samkari-plugins
+/plugin install ctxguard@samkari-plugins
 ```
 
 يسجّل البلجن ثلاثة هوكات (`UserPromptSubmit` و`PostToolUse` و`Stop`) تشغّل `scripts/ctxguard.py`. يحتاج `python3` أو `python` في PATH (بهذا الترتيب، بوضع UTF-8). لا يعتمد أي أدوات مسبقاً ولا يطلب صلاحيات.
